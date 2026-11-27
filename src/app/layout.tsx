@@ -5,15 +5,15 @@ import "./archive-environments.css";
 import ArchiveEnvironment from "@/components/archive-environment";
 import "./journey.css";
 import JourneyNavigation from "@/components/journey-navigation";
-import {MemoryJourney} from "@/components/memory-journey";
-import {getNavigationRecords} from "@/lib/archive/navigation-data";
+import { MemoryJourney } from "@/components/memory-journey";
+import { getNavigationRecords } from "@/lib/archive/navigation-data";
 import "./memory-system.css";
 import "./connection-explorer.css";
 import "./exploration-guidance.css";
 import "./source-navigation.css";
 import "./graph-motion.css";
 import "./pin-memory.css";
-import {ResearchIndex} from "@/components/pin-memory";
+import { ResearchIndex } from "@/components/pin-memory";
 import "./research/research.css";
 import { MemoryPreferences } from "@/components/memory-preferences";
 
@@ -50,13 +50,13 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { themeColor: "#0b0b1c", colorScheme: "dark" };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  const navigationRecords=getNavigationRecords();
+  const navigationRecords = getNavigationRecords();
   return (
     <html suppressHydrationWarning lang="en" data-scroll-behavior="smooth" className={`${display.variable} ${body.variable}`}>
-      <head><script dangerouslySetInnerHTML={{__html: `(function(){try{var p=JSON.parse(localStorage.getItem('galactic-memory-view')||'{}');if(['holocron','jedi','imperial'].includes(p.lens))document.documentElement.dataset.memoryLens=p.lens;if(['dark','light'].includes(p.mode))document.documentElement.dataset.memoryMode=p.mode;document.documentElement.dataset.memoryType=['cinematic','archive'].includes(p.type)?p.type:'cinematic';}catch(e){}})();`}}/></head>
+      <head><script dangerouslySetInnerHTML={{ __html: `(function(){try{var p=JSON.parse(localStorage.getItem('galactic-memory-view')||'{}');if(['holocron','jedi','imperial'].includes(p.lens))document.documentElement.dataset.memoryLens=p.lens;if(['dark','light'].includes(p.mode))document.documentElement.dataset.memoryMode=p.mode;document.documentElement.dataset.memoryType=['cinematic','archive'].includes(p.type)?p.type:'cinematic';}catch(e){}})();` }} /></head>
       <body>
         <a className="skip-link" href="#main">Skip to content</a>
-        <MemoryPreferences><ArchiveEnvironment/><MemoryJourney><ResearchIndex ids={navigationRecords.map(r=>r.id)}><JourneyNavigation records={navigationRecords}/>{children}</ResearchIndex></MemoryJourney></MemoryPreferences>
+        <MemoryPreferences><ArchiveEnvironment /><MemoryJourney><ResearchIndex ids={navigationRecords.map(r => r.id)}><JourneyNavigation records={navigationRecords} />{children}</ResearchIndex></MemoryJourney></MemoryPreferences>
       </body>
     </html>
   );

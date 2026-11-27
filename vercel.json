@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "routes": [
+    {
+      "src": "/(?:api/connections|archive-graph|archive-evidence)(?:/.*)?$",
+      "missing": [
+        {
+          "type": "header",
+          "key": "sec-fetch-site",
+          "value": "same-origin"
+        }
+      ],
+      "mitigate": {
+        "action": "deny"
+      }
+    },
+    {
+      "src": "/(?:compare/?|api/connections/?)$",
+      "mitigate": {
+        "action": "challenge"
+      }
+    }
+  ]
+}
