@@ -5,19 +5,42 @@ import type { ArchiveEpisode, EpisodeCredit, EpisodeConnection, ArchiveCredit, F
 let connection: DatabaseSync | undefined;
 function database() { return connection ??= new DatabaseSync(join(process.cwd(), "data", "archive.sqlite"), { readOnly: true }); }
 type Row = { id: string; category: Category; legacy_id: string | null; slug: string; title: string; summary: string; year: number | null; era: string; continuity: string; review_status: "legacy" | "editorial" };
-function convert(row: Row): ArchiveRecord {
-  const facts = database().prepare("SELECT key,value FROM published_facts WHERE record_id=? AND review_status<>'unestablished' ORDER BY key").all(row.id) as { key: string; value: string }[];
-  const count = database().prepare("SELECT COUNT(DISTINCT CASE WHEN record_id=? THEN target_id ELSE record_id END) AS count FROM links WHERE record_id=? OR target_id=?").get(row.id, row.id, row.id) as { count: number };
-  const review = database().prepare("SELECT checked_at FROM record_reviews WHERE record_id=?").get(row.id) as { checked_at: string } | undefined;
-  return { id: row.id, category: row.category, legacyId: row.legacy_id, slug: row.slug, title: row.title, summary: row.summary, year: row.year, era: row.era, continuity: row.continuity, reviewStatus: row.review_status, reviewedAt: review?.checked_at ?? null, facts: Object.fromEntries(facts.map(fact => [fact.key, fact.value])), connectionCount: count.count };
+type RecordRow = Row & { reviewed_at: string | null; facts_json: string; connection_count: number };
+
+function readRecords(filter: string, values: string[], order: string): ArchiveRecord[] {
+  const rows = database().prepare(`
+    WITH selected AS (SELECT * FROM records ${filter}),
+    neighbors AS (
+      SELECT l.record_id AS id, l.target_id AS neighbor FROM links l JOIN selected s ON s.id=l.record_id
+      UNION
+      SELECT l.target_id, l.record_id FROM links l JOIN selected s ON s.id=l.target_id
+    ),
+    counts AS (SELECT id, COUNT(*) AS amount FROM neighbors GROUP BY id),
+    facts AS (
+      SELECT f.record_id, json_group_object(f.key, f.value ORDER BY f.key) AS fields
+      FROM published_facts f JOIN selected s ON s.id=f.record_id
+      WHERE f.review_status <> 'unestablished' GROUP BY f.record_id
+    )
+    SELECT s.*, v.checked_at AS reviewed_at, coalesce(f.fields,'{}') AS facts_json,
+           coalesce(c.amount,0) AS connection_count
+    FROM selected s LEFT JOIN record_reviews v ON v.record_id=s.id
+    LEFT JOIN facts f ON f.record_id=s.id LEFT JOIN counts c ON c.id=s.id
+    ORDER BY ${order}
+  `).all(...values) as RecordRow[];
+  return rows.map(row => ({
+    id: row.id, category: row.category, legacyId: row.legacy_id, slug: row.slug,
+    title: row.title, summary: row.summary, year: row.year, era: row.era,
+    continuity: row.continuity, reviewStatus: row.review_status, reviewedAt: row.reviewed_at,
+    facts: JSON.parse(row.facts_json), connectionCount: row.connection_count,
+  }));
 }
 export function getRecords(category?: Category): ArchiveRecord[] {
-  const rows = category ? database().prepare("SELECT * FROM records WHERE category=? ORDER BY COALESCE(year,9999),title").all(category) : database().prepare("SELECT * FROM records ORDER BY title").all();
-  return (rows as Row[]).map(convert);
+  return category
+    ? readRecords("WHERE category=?", [category], "coalesce(s.year,9999),s.title")
+    : readRecords("", [], "s.title");
 }
 export function getRecord(category: Category, slugOrId: string): ArchiveRecord | null {
-  const row = database().prepare("SELECT * FROM records WHERE category=? AND (slug=? OR legacy_id=?)").get(category,slugOrId,slugOrId) as Row | undefined;
-  return row ? convert(row) : null;
+  return readRecords("WHERE category=? AND (slug=? OR legacy_id=?) LIMIT 1", [category,slugOrId,slugOrId], "s.title")[0] ?? null;
 }
 export function getCitations(id: string): Citation[] {
   return (database().prepare("SELECT source_id,subject_type,subject_key,locator,note,checked_at FROM citations WHERE record_id=? ORDER BY id").all(id) as { source_id: string; subject_type: string; subject_key: string; locator: string; note: string; checked_at: string }[]).map(row=>({ sourceId: row.source_id, subjectType: row.subject_type, subjectKey: row.subject_key, locator: row.locator, note: row.note, checkedAt: row.checked_at }));
@@ -30,21 +53,94 @@ export function getSources(recordId?: string): ArchiveSource[] {
   const rows = recordId ? database().prepare("SELECT s.* FROM sources s JOIN record_sources r ON r.source_id=s.id WHERE r.record_id=? ORDER BY s.kind,s.title").all(recordId) : database().prepare("SELECT * FROM sources ORDER BY kind,title").all();
   return (rows as {id:string;title:string;url:string;kind:ArchiveSource["kind"];checked_at:string;note:string;license:string;reuse_basis:string;attribution:string;revision:string}[]).map(row => ({id:row.id,title:row.title,url:row.url,kind:row.kind,checkedAt:row.checked_at,note:row.note,license:row.license,reuseBasis:row.reuse_basis,attribution:row.attribution,revision:row.revision}));
 }
-export function getRelated(id: string): RelatedRecord[] {
-  const rows=database().prepare(`SELECT r.id,r.category,r.slug,r.title,l.record_id,l.target_id,l.relation,l.source_id,l.review_status FROM links l JOIN records r ON r.id=CASE WHEN l.record_id=? THEN l.target_id ELSE l.record_id END WHERE l.record_id=? OR l.target_id=? ORDER BY r.category,r.title`).all(id,id,id) as {id:string;category:Category;slug:string;title:string;record_id:string;target_id:string;relation:string;source_id:string;review_status:string}[];
-  const grouped=new Map<string,RelatedRecord>();
-  const evidenceCache=new Map<string,Citation[]>();
-  const rank=(status:string)=>status==="verified"?2:status==="reference"?1:0;
-  for(const row of rows){
-    const existing=grouped.get(row.id);
-    if(existing&&rank(existing.reviewStatus)>=rank(row.review_status))continue;
-    const key=`${row.record_id}|${row.target_id}|${row.relation}`;
-    if(!evidenceCache.has(row.record_id))evidenceCache.set(row.record_id,getCitations(row.record_id));
-    const evidence:Evidence[]=evidenceCache.get(row.record_id)!.filter(c=>c.subjectType==="link"&&c.subjectKey===key);
-    if(!evidence.length)evidence.push({sourceId:row.source_id,locator:"",note:"",checkedAt:""});
-    grouped.set(row.id,{id:row.id,category:row.category,slug:row.slug,title:row.title,relation:row.relation,reviewStatus:row.review_status,evidence});
+type LinkDetail = {fromId: string; toId: string; relation: string; reviewStatus: string; evidence: Evidence[]};
+
+function readLinks(id?: string) {
+  const filter = id === undefined ? "" : "WHERE l.record_id=? OR l.target_id=?";
+  const rows = database().prepare(`
+    SELECT l.rowid AS position, l.record_id AS fromId, l.target_id AS toId,
+           l.relation, l.review_status AS reviewStatus, l.source_id AS fallback,
+           c.source_id AS sourceId, c.subject_key AS subjectKey, c.locator, c.note, c.checked_at AS checkedAt
+    FROM links l LEFT JOIN citations c ON c.record_id=l.record_id AND c.subject_type='link'
+      AND c.subject_key=l.record_id || '|' || l.target_id || '|' || l.relation
+    ${filter} ORDER BY l.relation,l.record_id,l.target_id,c.id
+  `).all(...(id === undefined ? [] : [id,id])) as (Omit<LinkDetail,"evidence"> & Citation & {position:number;fallback:string})[];
+  const links = new Map<number, LinkDetail>();
+  for (const row of rows) {
+    let detail = links.get(row.position);
+    if (!detail) {
+      detail = {fromId:row.fromId,toId:row.toId,relation:row.relation,reviewStatus:row.reviewStatus,evidence:[]};
+      links.set(row.position,detail);
+    }
+    if (row.sourceId == null) {
+      detail.evidence.push({sourceId:row.fallback,locator:"",note:"",checkedAt:""});
+    } else {
+      const citation: Citation = {sourceId:row.sourceId,subjectType:"link",subjectKey:row.subjectKey,locator:row.locator,note:row.note,checkedAt:row.checkedAt};
+      detail.evidence.push(citation);
+    }
   }
-  return [...grouped.values()];
+  return links;
+}
+
+export function getConnectionDetails(id?: string) {
+  return [...readLinks(id).values()];
+}
+
+function relatedIndex(records: Pick<ArchiveRecord,"id"|"title"|"category"|"slug">[], id?: string, links = readLinks(id)) {
+  const byId = new Map(records.map(record => [record.id,record]));
+  const pairs = new Map<string,Map<string,{record:RelatedRecord; priority:number; incoming:boolean; position:number}>>();
+  function add(owner:string, neighbor:string, link:LinkDetail, incoming:boolean, position:number) {
+    if (id !== undefined && owner !== id) return;
+    const record = byId.get(neighbor);
+    if (!record) return;
+    let group = pairs.get(owner);
+    if (!group) pairs.set(owner,group=new Map());
+    const previous = group.get(neighbor);
+    const priority = link.reviewStatus === "verified" ? 2 : Number(link.reviewStatus === "reference");
+    // At equal review status keep the original query's outgoing-first traversal order.
+    if (previous && (previous.priority > priority || (previous.priority === priority &&
+        (previous.incoming !== incoming ? incoming : incoming ? previous.position <= position : previous.record.relation <= link.relation)))) return;
+    group.set(neighbor,{record:{id:neighbor,category:record.category,slug:record.slug,title:record.title,
+      relation:link.relation,reviewStatus:link.reviewStatus,evidence:link.evidence},priority,incoming,position});
+  }
+  for (const [position,link] of links) {
+    add(link.fromId,link.toId,link,false,position);
+    if (link.fromId !== link.toId) add(link.toId,link.fromId,link,true,position);
+  }
+  const result = new Map<string,RelatedRecord[]>();
+  for (const [owner,group] of pairs) {
+    const neighbors = [...group.values()].map(entry => entry.record);
+    neighbors.sort((a,b) => a.category < b.category ? -1 : a.category > b.category ? 1 :
+      a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
+    result.set(owner,neighbors);
+  }
+  return result;
+}
+
+export function getRelatedIndex(records: ArchiveRecord[]) {
+  return relatedIndex(records);
+}
+function readNeighbors(id: string) {
+  return database().prepare(`
+    SELECT id,category,slug,title,summary FROM records WHERE id IN (
+      SELECT target_id FROM links WHERE record_id=? UNION SELECT record_id FROM links WHERE target_id=?
+    )
+  `).all(id,id) as Pick<ArchiveRecord,"id"|"title"|"category"|"slug"|"summary">[];
+}
+
+export function getRelated(id: string): RelatedRecord[] {
+  return relatedIndex(readNeighbors(id),id).get(id) ?? [];
+}
+
+export function getRecordConnections(id: string) {
+  const records = readNeighbors(id);
+  const summaries = new Map(records.map(record => [record.id,record.summary]));
+  const links = readLinks(id);
+  const neighbors = relatedIndex(records,id,links).get(id) ?? [];
+  return {
+    related: neighbors.map(record => ({...record,summary:summaries.get(record.id)!})),
+    details: [...links.values()],
+  };
 }
 export function getCredits(id: string): ArchiveCredit[] {
   const citations=getCitations(id);
@@ -92,16 +188,4 @@ export function getEpisodes(recordId: string): ArchiveEpisode[] {
   const links=database().prepare("SELECT l.*,r.category,r.slug,r.title FROM episode_links l JOIN records r ON r.id=l.target_id JOIN episodes e ON e.id=l.episode_id WHERE e.record_id=? ORDER BY r.category,r.title").all(recordId) as {id:string;episode_id:string;category:EpisodeConnection["category"];slug:string;title:string;relation:EpisodeConnection["relation"];note:string;representation:EpisodeConnection["representation"]}[];
   const reviews=database().prepare("SELECT v.* FROM episode_reviews v JOIN episodes e ON e.id=v.episode_id WHERE e.record_id=?").all(recordId) as {episode_id:string;checked_at:string;scope:string;notes:string}[];
   return rows.map(row=>({id:row.id,season:row.season,start:row.number_start,end:row.number_end,title:row.title,sourceLabel:row.source_label,note:row.note,connectionReview:(()=>{const review=reviews.find(r=>r.episode_id===row.id);return review?{checkedAt:review.checked_at,scope:review.scope,notes:JSON.parse(review.notes) as string[],evidence:evidence("episode_review",row.id)}:null;})(),evidence:evidence("episode",row.id),credits:credits.filter(c=>c.episode_id===row.id).map((c):EpisodeCredit=>({id:c.id,person:c.name,role:c.role,creditLine:c.credit_line,evidence:evidence("episode_credit",c.id)})),links:links.filter(l=>l.episode_id===row.id).map(l=>({id:l.id,category:l.category,slug:l.slug,title:l.title,relation:l.relation,note:l.note,representation:l.representation,evidence:evidence("episode_link",l.id)}))}));
-}
-
-/** Uncollapsed, directed archive links for the record graph. Reads only. */
-export function getConnectionDetails(id: string) {
-  const rows = database().prepare("SELECT record_id,target_id,relation,source_id,review_status FROM links WHERE record_id=? OR target_id=? ORDER BY relation,record_id,target_id").all(id,id) as {record_id:string;target_id:string;relation:string;source_id:string;review_status:string}[];
-  const cache = new Map<string,Citation[]>();
-  return rows.map(row => {
-    if (!cache.has(row.record_id)) cache.set(row.record_id,getCitations(row.record_id));
-    const key = `${row.record_id}|${row.target_id}|${row.relation}`;
-    const evidence = cache.get(row.record_id)!.filter(c => c.subjectType === "link" && c.subjectKey === key);
-    return {fromId:row.record_id,toId:row.target_id,relation:row.relation,reviewStatus:row.review_status,evidence:evidence.length?evidence:[{sourceId:row.source_id,locator:"",note:"",checkedAt:""}]};
-  });
 }

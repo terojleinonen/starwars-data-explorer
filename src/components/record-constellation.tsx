@@ -38,7 +38,7 @@ export default function RecordConstellation(initial:Snapshot){
     for(const key of keys.slice(1)){
      const candidate=next.related.find(r=>keyFor(r)===key);if(!candidate)throw new Error();
      let loaded=cache.current.get(candidate.id);
-     if(!loaded){const response=await fetch(`/api/connections?category=${encodeURIComponent(candidate.category)}&slug=${encodeURIComponent(candidate.slug)}`);if(!response.ok)throw new Error();loaded=await response.json() as Snapshot;cache.current.set(candidate.id,loaded);}
+     if(!loaded){const response=await fetch(`/api/connections/${encodeURIComponent(candidate.category)}/${encodeURIComponent(candidate.slug)}`);if(!response.ok)throw new Error();loaded=await response.json() as Snapshot;cache.current.set(candidate.id,loaded);}
      if(cancelled)return;next=loaded;restoredTrail.push(next.record);
     }
     if(cancelled)return;
@@ -72,7 +72,7 @@ export default function RecordConstellation(initial:Snapshot){
 
  async function focus(target:Pick<ArchiveRecord,"id"|"category"|"slug">,backIndex?:number){
   const token=++request.current;setBusy(true);setError("");
-  try{let next=cache.current.get(target.id);if(!next){const response=await fetch(`/api/connections?category=${encodeURIComponent(target.category)}&slug=${encodeURIComponent(target.slug)}`);if(!response.ok)throw new Error();next=await response.json() as Snapshot;cache.current.set(target.id,next);}
+  try{let next=cache.current.get(target.id);if(!next){const response=await fetch(`/api/connections/${encodeURIComponent(target.category)}/${encodeURIComponent(target.slug)}`);if(!response.ok)throw new Error();next=await response.json() as Snapshot;cache.current.set(target.id,next);}
    if(token!==request.current)return;const loaded=next;if(view==="network"&&window.matchMedia("(max-width:850px)").matches)centerButton.current?.scrollIntoView({block:"center",behavior:"instant"});move(()=>{setSnapshot(loaded);setTrail(old=>backIndex===undefined?[...old,loaded.record]:old.slice(0,backIndex+1));setSelected(null);setFilter("all");setPage(0);setBusy(false);});
   }catch{if(token===request.current){setError("This memory could not be loaded. Your current constellation is still here. Try again.");setBusy(false);}}
  }

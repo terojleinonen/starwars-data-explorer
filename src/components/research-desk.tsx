@@ -6,14 +6,15 @@ import SavedDeskViews from "@/components/saved-desk-views";
 import ResearchOverview from "@/components/research-overview";
 import {centerDeskAt} from "@/lib/research-minimap";
 import ArchiveGlyph from "@/components/archive/glyph";
-import type { Category, Evidence } from "@/lib/archive/types";
+import type { Category } from "@/lib/archive/types";
 import { createBoard, createLibrary, decodeLibrary, groupCards, removeCard, type DeskBoard, type DeskCard } from "@/lib/research-model";
 import { readLibrary, writeLibrary } from "@/lib/research-storage";
 export type DeskRecord = { id: string; title: string; category: Category; slug: string; summary: string };
-type Edge = { id: string; from: string; to: string; relation: string; status: string; evidence: Evidence[]; relations: {fromId:string;toId:string;relation:string;reviewStatus:string;evidence:Evidence[]}[] };
+import type { DeskEdge as Edge } from "@/lib/archive/graph-chunks";
+import { useArchiveChunks } from "./use-archive-chunks";
 type Drag = { x: number; y: number; ox: number; oy: number; positions?: { id: string; x: number; y: number }[] };
-export default function ResearchDesk({ records, edges, sources, initialRecord }: {
-  records: DeskRecord[]; edges: Edge[]; sources: { id: string; title: string; url: string }[]; initialRecord?: string;
+export default function ResearchDesk({ records, initialRecord }: {
+  records: DeskRecord[]; initialRecord?: string;
 }) {
   const [library, setLibrary] = useState(createLibrary);
   const [ready, setReady] = useState(false), [persist, setPersist] = useState(false), [status, setStatus] = useState("Opening your desks…");
@@ -31,8 +32,14 @@ export default function ResearchDesk({ records, edges, sources, initialRecord }:
   const knownRecords = useMemo(() => new Set(records.map(r => r.id)), [records]);
   const lookup = useMemo(() => new Map(records.map(r => [r.id, r])), [records]);
   const board = library.boards.find(b => b.id === library.activeBoardId) ?? library.boards[0];
+  const consumedAdd = useRef(false);
   useEffect(() => { latest.current = library; }, [library]);
   useEffect(() => {
+    // Removing a consumed deep link must not reload the desk before its save finishes.
+    if (!initialRecord && consumedAdd.current) {
+      consumedAdd.current = false;
+      return;
+    }
     let active = true;
     function loaded(saved: ReturnType<typeof createLibrary>, message: string) {
       if (!active) return;
@@ -48,6 +55,7 @@ export default function ResearchDesk({ records, edges, sources, initialRecord }:
       }
       setLibrary(saved); setStatus(message); setReady(true);
       if (initialRecord) {
+        consumedAdd.current = true;
         const url = new URL(window.location.href); url.searchParams.delete("add");
         window.history.replaceState(null, "", url.pathname + url.search);
       }
@@ -162,12 +170,18 @@ export default function ResearchDesk({ records, edges, sources, initialRecord }:
     const a = document.createElement("a"); a.href = url; a.download = "galactic-memory-desks.json"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   const pinned = new Map(board.cards.filter(c => c.recordId).map(c => [c.recordId!, c]));
+  const graph = useArchiveChunks("archive-graph",pinned.size >= 2 ? [...pinned.keys()].sort() : []);
+  const edges = [...new Map(graph.data.flatMap(chunk => chunk.desk).map(edge => [edge.id,edge])).values()];
   const boardEdges = edges.filter(e => pinned.has(e.from) && pinned.has(e.to));
   const relationOptions=[...new Set(boardEdges.flatMap(e=>e.relations.map(r=>r.relation)))].sort((a,b)=>connectionLabel(a).localeCompare(connectionLabel(b)));
   const visibleEdges = boardEdges.map(e=>({...e,relations:e.relations.filter(r=>(relationFilter==="all"||r.relation===relationFilter)&&(reviewFilter==="all"||(reviewFilter==="pending"?r.reviewStatus!=="verified"&&r.reviewStatus!=="reference":r.reviewStatus===reviewFilter)))})).filter(e=>e.relations.length>0);
   const matchingRelations=visibleEdges.reduce((count,e)=>count+e.relations.length,0),totalRelations=boardEdges.reduce((count,e)=>count+e.relations.length,0);
   function resetConnectionFilters(){setRelationFilter("all");setReviewFilter("all");setEdgeId(null);}
   const activeEdge = visibleEdges.find(e => `archive:${e.id}` === edgeId);
+  const evidenceLoad = useArchiveChunks("archive-evidence",activeEdge ? [activeEdge.from] : []);
+  const detail = evidenceLoad.data[0];
+  const sources = detail?.sources ?? [];
+
   const personalEdge = board.links.find(l => `personal:${l.id}` === edgeId);
   const results = query.trim() ? records.filter(r => r.title.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 12) : [];
   const fromCard = board.cards.find(c => c.id === selected[0]);
@@ -200,7 +214,7 @@ export default function ResearchDesk({ records, edges, sources, initialRecord }:
         <span>Personal interpretation</span><label>From<select value={fromCard?.id ?? ""} onChange={e => { setSelected(e.target.value ? [e.target.value] : []); setLinkTarget(""); }}><option value="">Choose a card</option>{board.cards.map(c => <option key={c.id} value={c.id}>{title(c)}</option>)}</select></label><label>To<select value={linkTarget} onChange={e => setLinkTarget(e.target.value)}><option value="">Choose a card</option>{board.cards.filter(c => c.id !== fromCard?.id).map(c => <option key={c.id} value={c.id}>{title(c)}</option>)}</select></label><label className="sr-only" htmlFor="desk-link-label">Your connection label</label><input id="desk-link-label" value={linkLabel} onChange={e => setLinkLabel(e.target.value)} maxLength={160} placeholder="What might connect them?"/><button disabled={!ready || !fromCard || !linkTarget || !linkLabel.trim() || board.links.length >= 2000}>Add personal connection</button>
       </form>
     </details>
-    <fieldset className="desk-filters"><legend>Archive connection filters</legend><label>Relation type<select value={relationFilter} onChange={e=>{setRelationFilter(e.target.value);setEdgeId(null);}}><option value="all">All relation types</option>{relationOptions.map(relation=><option key={relation} value={relation}>{connectionLabel(relation)} ({relation})</option>)}{relationFilter!=="all"&&!relationOptions.includes(relationFilter)&&<option value={relationFilter}>{connectionLabel(relationFilter)} (not on this desk)</option>}</select></label><label>Review status<select value={reviewFilter} onChange={e=>{setReviewFilter(e.target.value);setEdgeId(null);}}><option value="all">All review statuses</option><option value="verified">Checked with sources</option><option value="pending">Review pending</option><option value="reference">Reference only</option></select></label><button disabled={relationFilter==="all"&&reviewFilter==="all"} onClick={resetConnectionFilters}>Reset filters</button><p role="status">{matchingRelations} of {totalRelations} archive relations · {visibleEdges.length} of {boardEdges.length} pairs. Personal interpretations remain visible.</p>{boardEdges.length>0&&!visibleEdges.length&&<p>No archive relations match. Change or reset the filters to reveal them.</p>}</fieldset>
+    {graph.loading && <p role="status">Loading board connections…</p>}{graph.failed && <button onClick={graph.retry}>Retry loading board connections</button>}<fieldset className="desk-filters"><legend>Archive connection filters</legend><label>Relation type<select value={relationFilter} onChange={e=>{setRelationFilter(e.target.value);setEdgeId(null);}}><option value="all">All relation types</option>{relationOptions.map(relation=><option key={relation} value={relation}>{connectionLabel(relation)} ({relation})</option>)}{relationFilter!=="all"&&!relationOptions.includes(relationFilter)&&<option value={relationFilter}>{connectionLabel(relationFilter)} (not on this desk)</option>}</select></label><label>Review status<select value={reviewFilter} onChange={e=>{setReviewFilter(e.target.value);setEdgeId(null);}}><option value="all">All review statuses</option><option value="verified">Checked with sources</option><option value="pending">Review pending</option><option value="reference">Reference only</option></select></label><button disabled={relationFilter==="all"&&reviewFilter==="all"} onClick={resetConnectionFilters}>Reset filters</button><p role="status">{matchingRelations} of {totalRelations} archive relations · {visibleEdges.length} of {boardEdges.length} pairs. Personal interpretations remain visible.</p>{boardEdges.length>0&&!visibleEdges.length&&<p>No archive relations match. Change or reset the filters to reveal them.</p>}</fieldset>
     </div>
     {notice && <p className="desk-notice" role="status">{notice}</p>}
     <p className="desk-help">Drag headers to move cards or groups. Select cards with their checkboxes. Gold: all relations checked. Lavender dots: includes pending or reference relations. Cyan diamonds: your interpretation.</p>
@@ -231,7 +245,7 @@ export default function ResearchDesk({ records, edges, sources, initialRecord }:
     {list && board.groups.length > 0 && <section className="desk-list-groups" aria-label="Card groups">{board.groups.map(g => <div key={g.id}><strong>{g.name}</strong><span>{g.cardIds.map(id => title(board.cards.find(c => c.id === id))).join(" · ")}</span><button onClick={() => change(b => ({ ...b, groups: b.groups.filter(item => item.id !== g.id) }))}>Ungroup</button></div>)}</section>}
     {(boardEdges.length > 0 || board.links.length > 0) && <details id="research-connection-index" className={`desk-connection-list ${focused&&focusConnections?"is-focus-open":""}`} open={focused?focusConnections:undefined} onToggle={e=>{if(focused&&!e.currentTarget.open){setFocusConnections(false);focusConnectionToggle.current?.focus();}}}><summary>Inspect {visibleEdges.length} archive connections &amp; {board.links.length} personal interpretations</summary>{!visibleEdges.length&&<p>No archive relations match the current filters. Change them in Tools or reset them below.</p>}{(relationFilter!=="all"||reviewFilter!=="all")&&<button onClick={resetConnectionFilters}>Show all archive relations</button>}{visibleEdges.map(e => <button key={e.id} onClick={() => setEdgeId(`archive:${e.id}`)}>{lookup.get(e.from)?.title} ↔ {lookup.get(e.to)?.title}<small>ARCHIVE · {edgeLabel(e)} · {e.relations.length} recorded relations · {edgeStatus(e)}</small></button>)}{board.links.map(l => <button className="desk-personal-item" key={l.id} onClick={() => setEdgeId(`personal:${l.id}`)}>{title(board.cards.find(c => c.id === l.from))} → {title(board.cards.find(c => c.id === l.to))}<small>◇ PERSONAL INTERPRETATION · {l.label}</small></button>)}</details>}
     {(activeEdge || personalEdge) && <aside ref={evidence} className={`desk-evidence ${personalEdge ? "desk-personal-evidence" : ""}`} aria-label={personalEdge ? "Personal interpretation" : "Connection evidence"}><button onClick={() => setEdgeId(null)}>Close ×</button>
-      {personalEdge ? <><p className="eyebrow">◇ PERSONAL INTERPRETATION</p><h2>{title(board.cards.find(c => c.id === personalEdge.from))} → {title(board.cards.find(c => c.id === personalEdge.to))}</h2><p>This connection is your own interpretation. It is separate from the archive and has no archive verification.</p><label>Your connection label<input value={personalEdge.label} maxLength={160} onChange={e => change(b => ({ ...b, links: b.links.map(l => l.id === personalEdge.id ? { ...l, label: e.target.value } : l) }))} onBlur={() => { if (!personalEdge.label.trim()) change(b => ({ ...b, links: b.links.map(l => l.id === personalEdge.id ? { ...l, label: "Personal interpretation" } : l) }), false); }}/></label><button onClick={() => { change(b => ({ ...b, links: b.links.filter(l => l.id !== personalEdge.id) })); setEdgeId(null); }}>Remove personal connection</button></> : activeEdge && <><p className="eyebrow">ARCHIVE / {edgeStatus(activeEdge).toUpperCase()}</p><h2>{lookup.get(activeEdge.from)?.title} ↔ {lookup.get(activeEdge.to)?.title}</h2><p className="desk-relation-context">{activeEdge.relations.length} matching relations{relationFilter!=="all"||reviewFilter!=="all"?" (filters active)":""}. Each arrow follows the stored subject and target. Catalogue links describe archive fields, not inferred events. Review status applies to each relation below.</p>{activeEdge.relations.map((relation,index)=><section className="desk-archive-relation" key={index}><h3>{lookup.get(relation.fromId)?.title} → {connectionLabel(relation.relation)} → {lookup.get(relation.toId)?.title}</h3><small>Stored key: {relation.relation} · {relation.reviewStatus==="verified"?"Checked with sources":relation.reviewStatus==="reference"?"Reference only":"Review pending"}</small>{relation.evidence.length?relation.evidence.map((citation,i)=>{const source=sources.find(s=>s.id===citation.sourceId);return <div key={i}>{source?<a href={source.url} target="_blank" rel="noreferrer">{source.title} ↗</a>:<p>Source: {citation.sourceId}</p>}{citation.locator&&<p>{citation.locator}</p>}{citation.note&&<p>{citation.note}</p>}{citation.checkedAt?<small>Checked {citation.checkedAt}</small>:<small>No individual citation check date is recorded.</small>}</div>}):<p>No individual citation is attached to this relation.</p>}</section>)}</>}
+      {personalEdge ? <><p className="eyebrow">◇ PERSONAL INTERPRETATION</p><h2>{title(board.cards.find(c => c.id === personalEdge.from))} → {title(board.cards.find(c => c.id === personalEdge.to))}</h2><p>This connection is your own interpretation. It is separate from the archive and has no archive verification.</p><label>Your connection label<input value={personalEdge.label} maxLength={160} onChange={e => change(b => ({ ...b, links: b.links.map(l => l.id === personalEdge.id ? { ...l, label: e.target.value } : l) }))} onBlur={() => { if (!personalEdge.label.trim()) change(b => ({ ...b, links: b.links.map(l => l.id === personalEdge.id ? { ...l, label: "Personal interpretation" } : l) }), false); }}/></label><button onClick={() => { change(b => ({ ...b, links: b.links.filter(l => l.id !== personalEdge.id) })); setEdgeId(null); }}>Remove personal connection</button></> : activeEdge && <><p className="eyebrow">ARCHIVE / {edgeStatus(activeEdge).toUpperCase()}</p><h2>{lookup.get(activeEdge.from)?.title} ↔ {lookup.get(activeEdge.to)?.title}</h2><p className="desk-relation-context">{activeEdge.relations.length} matching relations{relationFilter!=="all"||reviewFilter!=="all"?" (filters active)":""}. Each arrow follows the stored subject and target. Catalogue links describe archive fields, not inferred events. Review status applies to each relation below.</p>{activeEdge.relations.map((relation,index)=><section className="desk-archive-relation" key={index}><h3>{lookup.get(relation.fromId)?.title} → {connectionLabel(relation.relation)} → {lookup.get(relation.toId)?.title}</h3><small>Stored key: {relation.relation} · {relation.reviewStatus==="verified"?"Checked with sources":relation.reviewStatus==="reference"?"Reference only":"Review pending"}</small>{evidenceLoad.failed ? <button onClick={evidenceLoad.retry}>Retry loading evidence</button> : !detail ? <p role="status">Loading evidence…</p> : detail.details.find(link => link.fromId===relation.fromId && link.toId===relation.toId && link.relation===relation.relation)?.evidence.map((citation,i)=>{const source=sources.find(s=>s.id===citation.sourceId);return <div key={i}>{source?<a href={source.url} target="_blank" rel="noreferrer">{source.title} ↗</a>:<p>Source: {citation.sourceId}</p>}{citation.locator&&<p>{citation.locator}</p>}{citation.note&&<p>{citation.note}</p>}{citation.checkedAt?<small>Checked {citation.checkedAt}</small>:<small>No individual citation check date is recorded.</small>}</div>}) ?? <p>No individual citation is attached to this relation.</p>}</section>)}</>}
     </aside>}
   </main>;
 }
