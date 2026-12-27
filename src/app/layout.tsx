@@ -16,6 +16,7 @@ import "./pin-memory.css";
 import { ResearchIndex } from "@/components/pin-memory";
 import "./research/research.css";
 import { MemoryPreferences } from "@/components/memory-preferences";
+import { Analytics } from "@vercel/analytics/next";
 
 const display = localFont({
   src: "../fonts/barlow-condensed-latin.woff2",
@@ -57,6 +58,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <body>
         <a className="skip-link" href="#main">Skip to content</a>
         <MemoryPreferences><ArchiveEnvironment /><MemoryJourney><ResearchIndex ids={navigationRecords.map(r => r.id)}><JourneyNavigation records={navigationRecords} />{children}</ResearchIndex></MemoryJourney></MemoryPreferences>
+        <Analytics />
       </body>
     </html>
   );
